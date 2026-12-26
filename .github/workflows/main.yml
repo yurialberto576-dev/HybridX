@@ -1,0 +1,53 @@
+
+name: Build Hybrid X APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'HybridX_Connection_v0.2_SOURCES.zip'
+      - '.github/workflows/main.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download repository
+        uses: actions/checkout@v4
+
+      - name: Extract Hybrid X
+        run: |
+          unzip -q HybridX_Connection_v0.2_SOURCES.zip -d source
+          echo "Arquivos extraídos:"
+          find source -maxdepth 4 -type f | head -100
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build APK
+        run: |
+          PROJECT_DIR=$(find source -type f -name settings.gradle -o -name settings.gradle.kts | head -1 | xargs dirname)
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERRO: settings.gradle não encontrado."
+            exit 1
+          fi
+          cd "$PROJECT_DIR"
+          gradle assembleDebug
+
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: HybridX-APK
+          path: source/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
