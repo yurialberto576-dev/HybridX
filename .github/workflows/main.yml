@@ -13,36 +13,36 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract Hybrid X
-        run: |
-          unzip -q HybridX_Connection_v0.2_SOURCES.zip -d source
-          echo "Arquivos extraídos:"
-          find source -maxdepth 4 -type f | head -100
+      - name: Extract source
+        run: unzip -q HybridX_Connection_v0.2_SOURCES.zip -d source
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-        
-- name: Set up Gradle
-  uses: gradle/actions/setup-gradle@v4
-  with:
-    gradle-version: '9.5'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5'
 
       - name: Build APK
+        shell: bash
         run: |
-          PROJECT_DIR=$(find source -type f -name settings.gradle -o -name settings.gradle.kts | head -1 | xargs dirname)
+          PROJECT_DIR=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit | xargs -r dirname)
+
           if [ -z "$PROJECT_DIR" ]; then
-            echo "ERRO: settings.gradle não encontrado."
+            echo "ERRO: settings.gradle não encontrado"
             exit 1
           fi
+
           cd "$PROJECT_DIR"
           gradle assembleDebug
 
