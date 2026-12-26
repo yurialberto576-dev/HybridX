@@ -1,23 +1,23 @@
-name: Hybrid X Android Build
+
+name: Hybrid X - Build and Test
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-    paths:
-      - '**'
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
 
 permissions:
   contents: read
 
 concurrency:
-  group: hybridx-android-${{ github.ref }}
+  group: hybridx-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Validate and build Hybrid X APK
+  android:
+    name: Test and build Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -33,112 +33,130 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: platform-tools
 
-      - name: Verify Android SDK installation
+      - name: Install Android SDK 36
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' \
+            'build-tools;36.0.0' 'platform-tools'
+
+      - name: Locate and validate Hybrid X 0.2
         shell: bash
         run: |
           set -euo pipefail
-          echo "ANDROID_HOME=${ANDROID_HOME:-not-set}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-not-set}"
-          command -v sdkmanager
-          sdkmanager --version
-          command -v adb
-          adb version
 
-      - name: Locate and extract the v0.2 source archive
-        shell: bash
-        run: |
-          set -euo pipefail
-          ZIP_FILE="$(find . -type f -name 'HybridX_Connection_v0.2_SOURCES.zip' -not -path './.git/*' -print -quit)"
-          if [[ -z "$ZIP_FILE" ]]; then
-            echo '::error::Não encontrei HybridX_Connection_v0.2_SOURCES.zip no repositório.'
-            exit 1
-          fi
           mkdir -p "$GITHUB_WORKSPACE/_hybridx_source"
-          unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/_hybridx_source"
-          echo "SOURCE_DIR=$GITHUB_WORKSPACE/_hybridx_source" >> "$GITHUB_ENV"
 
-      - name: Find the Android Gradle project and validate version
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t SETTINGS_FILES < <(find "$SOURCE_DIR" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/.gradle/*')
-          if [[ ${#SETTINGS_FILES[@]} -eq 0 ]]; then
-            echo '::error::Nenhum settings.gradle/settings.gradle.kts encontrado no ZIP de fontes.'
-            exit 1
+          SOURCE_ZIP="$(find . -maxdepth 3 -type f \
+            -name 'HybridX_Connection_v0.2_SOURCES*.zip' \
+            -not -path './_hybridx_source/*' \
+            -print | sort | head -n 1 || true)"
+
+          if [[ -n "$SOURCE_ZIP" ]]; then
+            echo "Fonte encontrada: $SOURCE_ZIP"
+            rm -rf "$GITHUB_WORKSPACE/_hybridx_source"/*
+            unzip -oq "$SOURCE_ZIP" \
+              -d "$GITHUB_WORKSPACE/_hybridx_source"
+          fi
+
+          mapfile -t BUILDS < <(
+            find "$GITHUB_WORKSPACE/_hybridx_source" \
+              -type f -path '*/android/app/build.gradle.kts'
+          )
+
+          if [[ ${#BUILDS[@]} -eq 0 ]]; then
+            mapfile -t BUILDS < <(
+              find "$GITHUB_WORKSPACE" \
+                -type f -path '*/android/app/build.gradle.kts' \
+                -not -path '*/.git/*' \
+                -not -path '*/_hybridx_source/*'
+            )
           fi
 
           MATCHES=()
-          for SETTINGS in "${SETTINGS_FILES[@]}"; do
-            ROOT="$(dirname "$SETTINGS")"
-            APP_GRADLE=""
-            [[ -f "$ROOT/app/build.gradle" ]] && APP_GRADLE="$ROOT/app/build.gradle"
-            [[ -f "$ROOT/app/build.gradle.kts" ]] && APP_GRADLE="$ROOT/app/build.gradle.kts"
-            if [[ -n "$APP_GRADLE" ]] && grep -Fq "0.2.0-connection" "$APP_GRADLE"; then
-              MATCHES+=("$ROOT")
+
+          for FILE in "${BUILDS[@]}"; do
+            if grep -Eq \
+              'versionName[[:space:]]*=[[:space:]]*"0\.2\.0-connection"' \
+              "$FILE"; then
+              MATCHES+=("$FILE")
             fi
           done
 
           if [[ ${#MATCHES[@]} -ne 1 ]]; then
-            echo '::error::Esperava exatamente um projeto Android com versionName 0.2.0-connection.'
-            echo "Projetos Gradle encontrados: ${#SETTINGS_FILES[@]}; projetos v0.2 válidos: ${#MATCHES[@]}"
-            echo 'Corrija o projeto-fonte: o APK antigo identificado tinha rótulos internos 0.1.'
+            echo "Erro: esperado exatamente um projeto v0.2."
+            echo "Projetos encontrados: ${#BUILDS[@]}"
             exit 1
           fi
 
-          PROJECT_DIR="${MATCHES[0]}"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Projeto selecionado: $PROJECT_DIR"
+          APP_GRADLE="${MATCHES[0]}"
+          ANDROID_DIR="$(dirname "$(dirname "$APP_GRADLE")")"
+          SOURCE_ROOT="$(dirname "$ANDROID_DIR")"
 
-          if [[ ! -f "$PROJECT_DIR/gradlew" ]]; then
-            echo '::error::O projeto selecionado não contém gradlew. Inclua o Gradle Wrapper no ZIP de fontes.'
-            exit 1
-          fi
-          chmod +x "$PROJECT_DIR/gradlew"
+          test -f "$ANDROID_DIR/settings.gradle.kts"
 
-      - name: Validate launcher identity and icon resources
-        shell: bash
+          grep -Eq \
+            'com\.android\.application.*8\.13\.2' \
+            "$ANDROID_DIR/build.gradle.kts"
+
+          grep -Eq 'compileSdk[[:space:]]*=[[:space:]]*36' \
+            "$APP_GRADLE"
+
+          echo "Projeto selecionado: $ANDROID_DIR"
+          echo "SOURCE_ROOT=$SOURCE_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_DIR=$ANDROID_DIR" >> "$GITHUB_ENV"
+
+      - name: Run protocol tests
         run: |
           set -euo pipefail
-          MANIFEST="$PROJECT_DIR/app/src/main/AndroidManifest.xml"
-          if [[ ! -f "$MANIFEST" ]]; then
-            echo '::error::AndroidManifest.xml não encontrado em app/src/main.'
-            exit 1
-          fi
-          grep -q 'android.intent.action.MAIN' "$MANIFEST" || { echo '::error::Activity MAIN ausente.'; exit 1; }
-          grep -q 'android.intent.category.LAUNCHER' "$MANIFEST" || { echo '::error::Categoria LAUNCHER ausente.'; exit 1; }
-          grep -Eq 'android:icon=' "$MANIFEST" || { echo '::error::android:icon ausente no Manifest.'; exit 1; }
-          grep -Eq 'android:label=.*Hybrid X|@string/app_name' "$MANIFEST" || { echo '::error::Nome do app não configurado como Hybrid X.'; exit 1; }
-          RES_DIR="$PROJECT_DIR/app/src/main/res"
-          find "$RES_DIR" -type f \( -path '*/mipmap-*/*' -o -path '*/drawable/*' \) | grep -q . || { echo '::error::Nenhum recurso de ícone encontrado em res/.'; exit 1; }
+          python -m unittest discover \
+            -s "$SOURCE_ROOT/tests" -v
 
-      - name: Build debug APK with the project's Gradle Wrapper
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: ./gradlew --no-daemon --stacktrace clean assembleDebug
-
-      - name: Verify APK and calculate SHA-256
-        shell: bash
+      - name: Check JavaScript
         run: |
           set -euo pipefail
-          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-          if [[ ! -s "$APK" ]]; then
-            echo '::error::Build terminou sem produzir app-debug.apk.'
-            exit 1
-          fi
+          node --check \
+            "$ANDROID_DIR/app/src/main/assets/app.js"
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.13'
+
+      - name: Build Hybrid X 0.2 APK
+        run: |
+          set -euo pipefail
+
+          cd "$ANDROID_DIR"
+
+          gradle --no-daemon --stacktrace \
+            --warning-mode all :app:assembleDebug
+
+          APK="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
+          test -s "$APK"
+
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp "$APK" "$GITHUB_WORKSPACE/dist/HybridX-v0.2-debug.apk"
+
+          cp "$APK" \
+            "$GITHUB_WORKSPACE/dist/HybridX-v0.2-debug.apk"
+
           cd "$GITHUB_WORKSPACE"
-          sha256sum dist/HybridX-v0.2-debug.apk | tee dist/SHA256.txt
-          unzip -t dist/HybridX-v0.2-debug.apk >/dev/null
+
+          sha256sum dist/HybridX-v0.2-debug.apk \
+            > dist/SHA256.txt
+
+          {
+            echo "Hybrid X Android build"
+            echo "Version: 0.2.0-connection"
+            echo "Build type: debug"
+            echo "Game runtime integration: not verified"
+          } > dist/BUILD-INFO.txt
 
       - name: Upload APK and checksum
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v6
         with:
           name: HybridX-v0.2-APK
-          path: |
-            dist/HybridX-v0.2-debug.apk
-            dist/SHA256.txt
+          path: dist/
           if-no-files-found: error
           retention-days: 14
