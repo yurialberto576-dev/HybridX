@@ -1,5 +1,5 @@
 
-name: Build Hybrid X APK
+name: Build Hybrid X v0.2
 
 on:
   workflow_dispatch:
@@ -11,12 +11,55 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract source
-        run: unzip -q HybridX_Connection_v0.2_SOURCES.zip -d source
+      - name: Extract v0.2 source
+        run: |
+          test -f HybridX_Connection_v0.2_SOURCES.zip
+          mkdir -p source
+          unzip -q HybridX_Connection_v0.2_SOURCES.zip -d source
+          echo "ZIP extraido."
+
+      - name: Locate and validate v0.2 project
+        id: project
+        shell: bash
+        run: |
+          echo "Procurando projeto Hybrid X v0.2..."
+
+          PROJECT_FILE=""
+
+          while IFS= read -r file; do
+            if grep -q '0.2.0-connection' "$file"; then
+              PROJECT_FILE="$file"
+              break
+            fi
+          done < <(find source -type f \( -name build.gradle -o -name build.gradle.kts \))
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERRO: versionName 0.2.0-connection nao encontrado."
+            echo "Projetos encontrados:"
+            find source -type f \( -name settings.gradle -o -name settings.gradle.kts -o -name build.gradle -o -name build.gradle.kts \)
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+
+          while [ "$PROJECT_DIR" != "source" ] && \
+            [ ! -f "$PROJECT_DIR/settings.gradle" ] && \
+            [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; do
+            PROJECT_DIR=$(dirname "$PROJECT_DIR")
+          done
+
+          if [ "$PROJECT_DIR" = "source" ]; then
+            echo "ERRO: raiz Gradle nao encontrada."
+            exit 1
+          fi
+
+          echo "Projeto selecionado: $PROJECT_DIR"
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -32,21 +75,30 @@ jobs:
         with:
           gradle-version: "8.13"
 
-      - name: Build APK
+      - name: Build Hybrid X
         shell: bash
         run: |
-          PROJECT_DIR=$(find source -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit | xargs -r dirname)
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERRO: settings.gradle não encontrado"
-            exit 1
-          fi
-          cd "$PROJECT_DIR"
+          cd "${{ steps.project.outputs.dir }}"
           gradle assembleDebug
 
-      - name: Upload APK
-        if: success()
+      - name: Collect APK
+        shell: bash
+        run: |
+          mkdir -p dist
+
+          APK=$(find source -type f -path "*/build/outputs/apk/debug/*.apk" | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERRO: APK nao foi gerado."
+            exit 1
+          fi
+
+          cp "$APK" dist/HybridX-v0.2-debug.apk
+          sha256sum dist/HybridX-v0.2-debug.apk | tee dist/SHA256.txt
+
+      - name: Upload Hybrid X v0.2
         uses: actions/upload-artifact@v4
         with:
-          name: HybridX-APK
-          path: source/**/build/outputs/apk/debug/*.apk
+          name: HybridX-v0.2-APK
+          path: dist/*
           if-no-files-found: error
